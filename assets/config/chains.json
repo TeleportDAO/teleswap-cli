@@ -1,0 +1,69 @@
+{
+  "source": "@teleportdao/configs@4.1.0",
+  "chains": {
+    "solana": {
+      "chainId": 101,
+      "nativeToken": "SOL"
+    },
+    "optimism": {
+      "chainId": 10,
+      "nativeToken": "ETH-op"
+    },
+    "arbitrum": {
+      "chainId": 42161,
+      "nativeToken": "ETH-arb"
+    },
+    "unichain": {
+      "chainId": 130,
+      "nativeToken": "ETH-unichain"
+    },
+    "base": {
+      "chainId": 8453,
+      "nativeToken": "ETH-base"
+    },
+    "ethereum": {
+      "chainId": 1,
+      "nativeToken": "ETH"
+    },
+    "bsc": {
+      "chainId": 56,
+      "nativeToken": "BNB"
+    },
+    "polygon": {
+      "chainId": 137,
+      "nativeToken": "MATIC"
+    },
+    "bsquared": {
+      "chainId": 223,
+      "nativeToken": "BTC_B2"
+    },
+    "bob": {
+      "chainId": 60808,
+      "nativeToken": "BTC_BOB"
+    },
+    "ton": {
+      "chainId": 1100,
+      "nativeToken": "TON"
+    }
+  },
+  "hdWalletPath": {
+    "bitcoin": {
+      "p2pkh": "m/44'/0'/0'",
+      "p2wpkh": "m/84'/0'/0'",
+      "p2sh-p2wpkh": "m/49'/0'/0'",
+      "p2sh": "m/80'/0'/0'",
+      "p2wsh": "m/85'/0'/0'",
+      "p2sh-p2wsh": "m/90'/0'/0'",
+      "p2tr": "m/84'/0'/0'"
+    },
+    "ethereum": "m/44'/60'/0'"
+  },
+  "addressTypesNumber": {
+    "p2pk": 0,
+    "p2pkh": 1,
+    "p2sh": 2,
+    "p2wpkh": 3,
+    "p2wsh": 4,
+    "p2tr": 5
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "description": "Stable error categories emitted by `teleswap` in JSON mode. The envelope is {\"error\": <category>, \"message\": string, \"retryable\": bool, \"suggestion\"?: string, \"status\"?: int, \"revert\"?: string} on stdout, with a non-zero exit code.",
+  "categories": {
+    "api": {
+      "exit_code": 1,
+      "meaning": "The TeleSwap API rejected the request or returned an error (the envelope carries the HTTP status).",
+      "retryable": "true only for 5xx/429 responses",
+      "agent_guidance": "For 4xx: fix the request (amount below minimum, unknown token, malformed input) — do not retry unchanged. For 5xx/429: back off (the CLI already retried 3 times with exponential backoff) and try again later. A 403 usually means the Cloudflare edge blocked the client; retry later or use --api-url."
+    },
+    "network": {
+      "exit_code": 1,
+      "meaning": "Transport failure: DNS, connect, timeout, TLS.",
+      "retryable": true,
+      "agent_guidance": "Retry with backoff (30s+). If persistent, check connectivity or point --api-url / --btc-api-url / --rpc-url at alternatives."
+    },
+    "validation": {
+      "exit_code": 2,
+      "meaning": "Client-side input validation failed: bad address, bad amount, unknown token/network, address-network mismatch.",
+      "retryable": false,
+      "agent_guidance": "Fix the input. The message lists valid options where possible (e.g. available token symbols)."
+    },
+    "key_management": {
+      "exit_code": 3,
+      "meaning": "A required signing key is missing or malformed.",
+      "retryable": false,
+      "agent_guidance": "Ask the human operator to provide keys via TELESWAP_BTC_PRIVATE_KEY / TELESWAP_EVM_PRIVATE_KEY (or mnemonics). Never generate or guess keys."
+    },
+    "bitcoin": {
+      "exit_code": 1,
+      "meaning": "Bitcoin-side failure: PSBT parse/sign/finalize error or broadcast rejection.",
+      "retryable": "broadcast rejections that mention fees or mempool policy may succeed later; signing errors will not",
+      "agent_guidance": "If the message says the PSBT is not spendable by the configured key, the key/address-type configuration is wrong — stop and report. Broadcast failures are safe to retry (same txid)."
+    },
+    "evm": {
+      "exit_code": 1,
+      "meaning": "EVM-side failure: RPC error, gas estimation failure (call would revert), or a reverted transaction. `revert` carries a decoded reason when available.",
+      "retryable": false,
+      "agent_guidance": "NEVER blindly re-send: a timeout after submission does not mean the transaction failed. Check `teleswap status <txhash>` and the wallet nonce first. Gas-estimation failures mean the call would revert — usually insufficient balance/allowance or a stale quote; re-quote and retry deliberately."
+    },
+    "config": {
+      "exit_code": 3,
+      "meaning": "Config file problems (unreadable, invalid TOML).",
+      "retryable": false,
+      "agent_guidance": "Inspect `teleswap config path`; fix or remove the file."
+    },
+    "aborted": {
+      "exit_code": 4,
+      "meaning": "A confirmation prompt was declined, or confirmation was required in a non-interactive session without --yes.",
+      "retryable": false,
+      "agent_guidance": "This is the human-in-the-loop gate working as designed. Only pass --yes after explicit human approval of the exact quoted operation."
+    },
+    "parse": {
+      "exit_code": 1,
+      "meaning": "The API responded with an unexpected shape.",
+      "retryable": false,
+      "agent_guidance": "Likely live-API drift. Report upstream; -v shows the raw exchange."
+    },
+    "io": {
+      "exit_code": 1,
+      "meaning": "Local file I/O failed (key file, config).",
+      "retryable": false,
+      "agent_guidance": "Check the path and permissions from the message."
+    }
+  },
+  "backoff_policy": {
+    "built_in": "GETs and pure-computation POSTs retry up to 3 times on connect errors/timeouts/5xx/429 with exponential backoff (500ms, 1s, 2s), honouring Retry-After.",
+    "bitcoin_broadcast": "Safe to retry externally: identical raw tx, identical txid.",
+    "evm_send": "Never auto-retried by the CLI; agents must check status before any manual retry."
+  }
+}

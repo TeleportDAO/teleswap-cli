@@ -1,0 +1,72 @@
+[package]
+name = "teleswap-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Official command-line interface for TeleSwap — trustless BTC bridging and swapping between Bitcoin and EVM chains"
+license = "MIT"
+homepage = "https://teleswap.xyz"
+repository = "https://github.com/TeleportDAO/teleswap-cli"
+keywords = ["bitcoin", "teleswap", "bridge", "cli", "defi"]
+categories = ["command-line-utilities", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[[bin]]
+name = "teleswap"
+path = "src/main.rs"
+
+[lib]
+name = "teleswap_cli"
+path = "src/lib.rs"
+
+[features]
+default = ["tui", "shell", "mcp"]
+tui = ["dep:ratatui"]
+shell = ["dep:rustyline"]
+mcp = ["tokio/io-std", "tokio/io-util"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+# 0.13 matches the reqwest used by alloy's HTTP transport — one HTTP stack.
+reqwest = { version = "0.13", features = ["json", "rustls"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"
+dirs = "6"
+comfy-table = "7"
+dialoguer = "0.12"
+rust_decimal = "1"
+bitcoin = { version = "0.32", features = ["serde", "rand-std", "base64"] }
+bip39 = "2"
+alloy = { version = "2.1", default-features = false, features = [
+    "std",
+    "providers",
+    "provider-http",
+    "reqwest-rustls-tls",
+    "signer-local",
+    "network",
+    "rpc-types",
+    "dyn-abi",
+    "json-abi",
+] }
+zeroize = "1"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"], optional = true }
+rustyline = { version = "18", optional = true }
+
+[dev-dependencies]
+wiremock = "0.6"
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"

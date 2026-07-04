@@ -1,0 +1,18 @@
+# Build artifacts
+/target/
+
+# Environment & secrets — never commit key material
+.env
+.env.*
+config.toml
+*.key
+*.pem
+*.wif
+
+# Editor / OS noise
+.DS_Store
+.claude/
+.devcontainer/
+.idea/
+.vscode/
+*.swp

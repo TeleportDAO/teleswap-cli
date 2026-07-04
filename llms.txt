@@ -1,0 +1,27 @@
+# teleswap-cli
+
+> Official CLI for the TeleSwap protocol: trustless BTC bridging/swapping
+> between Bitcoin and EVM chains. Agent contract: `teleswap <cmd> -o json`
+> prints one JSON document on stdout; exit codes 0 ok / 1 api-network /
+> 2 validation / 3 keys / 4 aborted. Keys via TELESWAP_* env vars only.
+> wrap and unwrap MOVE REAL FUNDS — default to --psbt-only / --inputs-only
+> and require human approval before --yes.
+
+## Docs
+
+- [README.md](README.md): install, every command with flags and examples
+- [AGENTS.md](AGENTS.md): invocation contract, error envelope, backoff, autonomy rules
+- [agents/tool-catalog.json](agents/tool-catalog.json): machine-readable command catalog (also `teleswap commands -o json`)
+- [agents/error-catalog.json](agents/error-catalog.json): error categories with agent guidance
+- [CLAUDE.md](CLAUDE.md): architecture, conventions, live-API gotchas
+- [DISCLAIMER.md](DISCLAIMER.md): risk disclosure (real money)
+
+## Skills
+
+- [skills/teleswap-setup/SKILL.md](skills/teleswap-setup/SKILL.md): install + key configuration
+- [skills/teleswap-quotes/SKILL.md](skills/teleswap-quotes/SKILL.md): quotes and fee comparison
+- [skills/teleswap-wrap-btc/SKILL.md](skills/teleswap-wrap-btc/SKILL.md): BTC -> EVM execution
+- [skills/teleswap-unwrap-to-btc/SKILL.md](skills/teleswap-unwrap-to-btc/SKILL.md): token -> BTC execution
+- [skills/teleswap-track-requests/SKILL.md](skills/teleswap-track-requests/SKILL.md): status/history/waiting
+- [skills/teleswap-agent-safety/SKILL.md](skills/teleswap-agent-safety/SKILL.md): autonomy levels and hard rules
+- [skills/teleswap-troubleshooting/SKILL.md](skills/teleswap-troubleshooting/SKILL.md): failure signatures -> fixes

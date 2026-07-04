@@ -1,0 +1,690 @@
+{
+  "schema_version": 1,
+  "name": "teleswap",
+  "description": "Official CLI for the TeleSwap protocol: trustless BTC bridging and swapping between Bitcoin and EVM chains (TON/Solana quotes).",
+  "invocation": "teleswap <command> [flags] -o json",
+  "global_flags": [
+    {
+      "flag": "--output <table|json>",
+      "short": "-o",
+      "description": "Output format; agents should always use json"
+    },
+    {
+      "flag": "--verbose",
+      "short": "-v",
+      "description": "Request/response detail on stderr; secrets always redacted"
+    },
+    {
+      "flag": "--testnet",
+      "description": "Use the testnet API, chains, and explorers"
+    },
+    {
+      "flag": "--api-url <URL>",
+      "env": "TELESWAP_API_URL",
+      "description": "Override the TeleSwap API base (https only; plain http allowed for loopback)"
+    },
+    {
+      "flag": "--btc-api-url <URL>",
+      "env": "TELESWAP_BTC_API_URL",
+      "description": "Override the Bitcoin API base (mempool.space-compatible)"
+    },
+    {
+      "flag": "--rpc-url <URL>",
+      "env": "TELESWAP_RPC_URL",
+      "description": "Override the EVM RPC for the target network"
+    },
+    {
+      "flag": "--third-party-id <u32>",
+      "env": "TELESWAP_THIRD_PARTY_ID",
+      "description": "Affiliate id attached to estimates and executions"
+    },
+    {
+      "flag": "--yes",
+      "alias": "--force",
+      "description": "Skip confirmation prompts (required for fund-moving commands in non-interactive use)"
+    },
+    {
+      "flag": "--timeout <secs>",
+      "description": "HTTP timeout, default 30"
+    },
+    {
+      "flag": "--btc-key <WIF> | --btc-key-stdin | --btc-key-file <PATH> | --btc-mnemonic <PHRASE>",
+      "env": "TELESWAP_BTC_PRIVATE_KEY / TELESWAP_BTC_MNEMONIC",
+      "description": "Bitcoin signing key sources (mutually exclusive)"
+    },
+    {
+      "flag": "--btc-address-type <p2wpkh|p2pkh|p2sh-p2wpkh|p2tr>",
+      "description": "Address type for the Bitcoin key (default p2wpkh)"
+    },
+    {
+      "flag": "--btc-derivation-path <PATH>",
+      "description": "Custom derivation path for --btc-mnemonic"
+    },
+    {
+      "flag": "--evm-key <0xHEX> | --evm-key-stdin | --evm-key-file <PATH> | --evm-mnemonic <PHRASE>",
+      "env": "TELESWAP_EVM_PRIVATE_KEY / TELESWAP_EVM_MNEMONIC",
+      "description": "EVM signing key sources (mutually exclusive)"
+    },
+    {
+      "flag": "--evm-derivation-path <PATH>",
+      "description": "Custom derivation path for --evm-mnemonic (default m/44'/60'/0'/0/0)"
+    }
+  ],
+  "exit_codes": {
+    "0": "success",
+    "1": "API, network, or on-chain failure",
+    "2": "usage or validation error",
+    "3": "key or config error",
+    "4": "user aborted / confirmation missing"
+  },
+  "groups": [
+    {
+      "name": "market-data",
+      "description": "Public data — no keys, no funds at risk",
+      "commands": [
+        {
+          "name": "networks",
+          "description": "List supported networks with chain ids and base/cross-chain classification",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap networks -o json"
+        },
+        {
+          "name": "tokens",
+          "description": "List bridgeable tokens with contract addresses, decimals, and USD prices",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--network <net>",
+              "required": false,
+              "type": "string",
+              "description": "Only this network"
+            }
+          ],
+          "example": "teleswap tokens --network polygon -o json"
+        },
+        {
+          "name": "price",
+          "description": "Asset prices in USD (positional symbols; defaults to BTC; 'all' for everything)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "SYMBOLS...",
+              "required": false,
+              "type": "string[]",
+              "description": "e.g. BTC ETH"
+            }
+          ],
+          "example": "teleswap price BTC ETH -o json"
+        },
+        {
+          "name": "quote wrap",
+          "description": "Quote BTC -> token: output amount, itemized fees, route (no keys needed)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--amount <BTC>",
+              "required": true,
+              "type": "decimal",
+              "description": "BTC amount, e.g. 0.001"
+            },
+            {
+              "flag": "--to <net>",
+              "required": true,
+              "type": "string",
+              "description": "Target network (polygon, bsc, ethereum, arbitrum, optimism, base, unichain, ton, ...)"
+            },
+            {
+              "flag": "--token <SYMBOL|0x..>",
+              "required": false,
+              "type": "string",
+              "description": "Output token; omit for the native token"
+            }
+          ],
+          "example": "teleswap quote wrap --amount 0.001 --to polygon --token USDC -o json"
+        },
+        {
+          "name": "quote unwrap",
+          "description": "Quote token -> BTC: BTC out, itemized fees (no keys needed)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--amount <AMT>",
+              "required": true,
+              "type": "decimal",
+              "description": "Token amount in human units (or smallest units with --raw)"
+            },
+            {
+              "flag": "--from <net>",
+              "required": true,
+              "type": "string",
+              "description": "Source network"
+            },
+            {
+              "flag": "--token <SYMBOL|0x..>",
+              "required": false,
+              "type": "string",
+              "description": "Input token; omit for the native token"
+            },
+            {
+              "flag": "--raw",
+              "required": false,
+              "type": "bool",
+              "description": "Treat --amount as raw smallest units"
+            },
+            {
+              "flag": "--fixed-output",
+              "required": false,
+              "type": "bool",
+              "description": "Advanced: pass isFixedToken=false to the API (amount stays in input-token units)"
+            }
+          ],
+          "example": "teleswap quote unwrap --amount 100 --from polygon --token USDT -o json"
+        },
+        {
+          "name": "fees",
+          "description": "Protocol/locker/network fee parameters for a network",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--network <net>",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap fees --network polygon -o json"
+        },
+        {
+          "name": "rpc",
+          "description": "Public EVM RPC endpoints published by TeleSwap",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap rpc -o json"
+        },
+        {
+          "name": "contracts",
+          "description": "Vendored TeleSwap contract addresses (reference; execution uses live API addresses)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--network <net>",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap contracts --network polygon -o json"
+        }
+      ]
+    },
+    {
+      "name": "tracking",
+      "description": "Request lifecycle — no keys needed",
+      "commands": [
+        {
+          "name": "status",
+          "description": "Status of a wrap/unwrap by source or target txid (BTC, EVM, or TON)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "TXID",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "flag": "--watch",
+              "required": false,
+              "type": "bool",
+              "description": "Poll until state leaves Pending"
+            },
+            {
+              "flag": "--interval <secs>",
+              "required": false,
+              "type": "int",
+              "description": "Poll interval (default 30)"
+            }
+          ],
+          "example": "teleswap status <txid> -o json"
+        },
+        {
+          "name": "history",
+          "description": "All TeleSwap requests for one or more addresses (BTC and/or EVM)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "ADDRESSES...",
+              "required": true,
+              "type": "string[]"
+            },
+            {
+              "flag": "--type <t>",
+              "required": false,
+              "type": "string",
+              "description": "Wrap|Unwrap|WrapAndSwap|SwapAndUnwrap"
+            },
+            {
+              "flag": "--network <net>",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "flag": "--filter <all|done|pending>",
+              "required": false,
+              "type": "string",
+              "description": "API default: done"
+            },
+            {
+              "flag": "--token-type <BTC|Rune|BRC20>",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "flag": "--from-date <YYYY-MM-DD>",
+              "required": false,
+              "type": "date"
+            },
+            {
+              "flag": "--to-date <YYYY-MM-DD>",
+              "required": false,
+              "type": "date"
+            },
+            {
+              "flag": "--limit <n>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--offset <n>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--order <asc|desc>",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap history 0xYourAddress --filter all --limit 10 -o json"
+        },
+        {
+          "name": "waiting",
+          "description": "Waiting (not-yet-final) cross-chain requests for an EVM address",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "EVM_ADDRESS",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "flag": "--limit <n>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--offset <n>",
+              "required": false,
+              "type": "int"
+            }
+          ],
+          "example": "teleswap waiting 0xYourAddress -o json"
+        },
+        {
+          "name": "utxos",
+          "description": "Bitcoin UTXOs for an address (TeleSwap proxy)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "BTC_ADDRESS",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap utxos bc1q... -o json"
+        }
+      ]
+    },
+    {
+      "name": "execution",
+      "description": "Fund-moving commands. DANGEROUS: real money. Agents should default to the dry-run flags and require human sign-off before broadcast/send.",
+      "commands": [
+        {
+          "name": "wrap",
+          "description": "Send BTC, receive teleBTC/token on an EVM chain. Signs a Bitcoin transaction with the configured BTC key and broadcasts it. Dry-run: --psbt-only (build unsigned PSBT) or --no-broadcast (sign only).",
+          "dangerous": true,
+          "requires_key": "bitcoin",
+          "parameters": [
+            {
+              "flag": "--amount <BTC>",
+              "required": true,
+              "type": "decimal"
+            },
+            {
+              "flag": "--to <net>",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "flag": "--token <SYMBOL|0x..>",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "flag": "--recipient <0x..>",
+              "required": false,
+              "type": "string",
+              "description": "Defaults to your own EVM wallet address when an EVM key is configured"
+            },
+            {
+              "flag": "--min-output <units>",
+              "required": false,
+              "type": "int",
+              "description": "Slippage floor in smallest units (overrides --max-slippage)"
+            },
+            {
+              "flag": "--max-slippage <pct>",
+              "required": false,
+              "type": "decimal",
+              "description": "Derive min output from the estimate (default 0.5)"
+            },
+            {
+              "flag": "--fee-rate <sat/vB>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--speed",
+              "required": false,
+              "type": "bool",
+              "description": "Request fast processing (filler)"
+            },
+            {
+              "flag": "--change-address <addr>",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "flag": "--full-amount",
+              "required": false,
+              "type": "bool"
+            },
+            {
+              "flag": "--psbt-only",
+              "required": false,
+              "type": "bool",
+              "description": "SAFE: print the unsigned PSBT and exit"
+            },
+            {
+              "flag": "--no-broadcast",
+              "required": false,
+              "type": "bool",
+              "description": "SAFE: sign and print raw hex, do not send"
+            },
+            {
+              "flag": "--yes",
+              "required": false,
+              "type": "bool",
+              "description": "Skip the confirmation prompt"
+            }
+          ],
+          "example": "teleswap wrap --amount 0.001 --to polygon --recipient 0x... --psbt-only -o json"
+        },
+        {
+          "name": "unwrap",
+          "description": "Burn/swap a token on an EVM chain, receive native BTC. Sends an on-chain transaction (plus an ERC-20 approval when needed) with the configured EVM key. Dry-run: --inputs-only (print the contract call, no key needed).",
+          "dangerous": true,
+          "requires_key": "evm",
+          "parameters": [
+            {
+              "flag": "--amount <AMT>",
+              "required": true,
+              "type": "decimal"
+            },
+            {
+              "flag": "--from <net>",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "flag": "--token <SYMBOL|0x..>",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "flag": "--btc-address <addr>",
+              "required": false,
+              "type": "string",
+              "description": "Defaults to your own BTC wallet address when a BTC key is configured"
+            },
+            {
+              "flag": "--min-btc <BTC>",
+              "required": false,
+              "type": "decimal"
+            },
+            {
+              "flag": "--raw",
+              "required": false,
+              "type": "bool"
+            },
+            {
+              "flag": "--fixed-output",
+              "required": false,
+              "type": "bool"
+            },
+            {
+              "flag": "--inputs-only",
+              "required": false,
+              "type": "bool",
+              "description": "SAFE: print {contract, method, params, value} and exit"
+            },
+            {
+              "flag": "--no-approve",
+              "required": false,
+              "type": "bool",
+              "description": "Fail instead of sending an ERC-20 approval"
+            },
+            {
+              "flag": "--gas-limit <n>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--max-fee-per-gas <wei>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--max-priority-fee-per-gas <wei>",
+              "required": false,
+              "type": "int"
+            },
+            {
+              "flag": "--yes",
+              "required": false,
+              "type": "bool"
+            }
+          ],
+          "example": "teleswap unwrap --amount 100 --from polygon --token USDT --btc-address bc1q... --inputs-only -o json"
+        }
+      ]
+    },
+    {
+      "name": "wallet",
+      "description": "Derived wallet info for configured keys (keys never printed)",
+      "commands": [
+        {
+          "name": "wallet btc address",
+          "description": "Derived Bitcoin address + public key for the configured BTC key",
+          "dangerous": false,
+          "requires_key": "bitcoin",
+          "parameters": [],
+          "example": "teleswap wallet btc address -o json"
+        },
+        {
+          "name": "wallet btc balance",
+          "description": "Bitcoin balance (confirmed + mempool) via the Bitcoin API",
+          "dangerous": false,
+          "requires_key": "bitcoin",
+          "parameters": [],
+          "example": "teleswap wallet btc balance -o json"
+        },
+        {
+          "name": "wallet btc utxos",
+          "description": "UTXOs of the configured Bitcoin wallet",
+          "dangerous": false,
+          "requires_key": "bitcoin",
+          "parameters": [],
+          "example": "teleswap wallet btc utxos -o json"
+        },
+        {
+          "name": "wallet evm address",
+          "description": "Derived EVM address for the configured EVM key",
+          "dangerous": false,
+          "requires_key": "evm",
+          "parameters": [],
+          "example": "teleswap wallet evm address -o json"
+        },
+        {
+          "name": "wallet evm balance",
+          "description": "Native or ERC-20 balance via RPC",
+          "dangerous": false,
+          "requires_key": "evm",
+          "parameters": [
+            {
+              "flag": "--network <net>",
+              "required": false,
+              "type": "string",
+              "description": "Default polygon"
+            },
+            {
+              "flag": "--token <SYMBOL|0x..>",
+              "required": false,
+              "type": "string",
+              "description": "Omit for the native balance"
+            }
+          ],
+          "example": "teleswap wallet evm balance --network polygon --token USDT -o json"
+        }
+      ]
+    },
+    {
+      "name": "meta",
+      "description": "Configuration and tooling",
+      "commands": [
+        {
+          "name": "config setup",
+          "description": "Interactive first-run wizard (TTY only)",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap config setup"
+        },
+        {
+          "name": "config show",
+          "description": "Resolved settings + key status; key material is never printed",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap config show -o json"
+        },
+        {
+          "name": "config set",
+          "description": "Set a config value (settings.* or keys.*; storing keys requires confirmation)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "KEY",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "arg": "VALUE",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap config set settings.output json"
+        },
+        {
+          "name": "config unset",
+          "description": "Remove a config value",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "KEY",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "example": "teleswap config unset settings.rpc_url"
+        },
+        {
+          "name": "config path",
+          "description": "Print the config file path",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap config path -o json"
+        },
+        {
+          "name": "completions",
+          "description": "Generate shell completions",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "SHELL",
+              "required": true,
+              "type": "bash|zsh|fish|powershell"
+            }
+          ],
+          "example": "teleswap completions bash"
+        },
+        {
+          "name": "commands",
+          "description": "This machine-readable catalog",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap commands -o json"
+        },
+        {
+          "name": "version",
+          "description": "Version, commit, build date, target triple",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap version -o json"
+        },
+        {
+          "name": "tui",
+          "description": "Full-screen interactive dashboard (network stats, tokens, live quote explorer); requires a terminal, read-only",
+          "dangerous": false,
+          "parameters": [
+            {
+              "arg": "VIEW",
+              "required": false,
+              "type": "overview|tokens|quote",
+              "description": "Initial view (default overview)"
+            }
+          ],
+          "example": "teleswap tui tokens"
+        },
+        {
+          "name": "interactive",
+          "description": "Interactive REPL shell with history (alias: shell); requires a terminal",
+          "dangerous": false,
+          "parameters": [],
+          "example": "teleswap interactive"
+        },
+        {
+          "name": "mcp",
+          "description": "Run as an MCP stdio server (read-only tools by default)",
+          "dangerous": false,
+          "parameters": [
+            {
+              "flag": "--allow-dangerous",
+              "required": false,
+              "type": "bool",
+              "description": "Also expose wrap/unwrap execution tools"
+            }
+          ],
+          "example": "teleswap mcp"
+        }
+      ]
+    }
+  ]
+}

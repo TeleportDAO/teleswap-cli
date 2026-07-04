@@ -1,0 +1,29 @@
+# Full verification pipeline in a container:
+#   fmt → clippy → tests → release build → live read-only smoke → audit.
+#
+#   docker build -f Dockerfile.test -t teleswap-cli-test .
+#   docker run --rm teleswap-cli-test
+#
+# The smoke step needs outbound HTTPS to api.teleportdao.xyz; every other
+# step is fully offline. Tests never contact live endpoints.
+
+FROM rust:1.96-slim-bookworm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates jq curl git pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+RUN rustup component add rustfmt clippy \
+    && cargo install cargo-audit@0.22.2 --locked \
+    && cargo install cargo-deny@0.19.9 --locked
+
+WORKDIR /work
+COPY . .
+
+CMD set -ex \
+    && cargo fmt --check \
+    && cargo clippy --all-targets -- -D warnings \
+    && cargo test --all \
+    && cargo build --release \
+    && scripts/smoke.sh target/release/teleswap \
+    && cargo audit \
+    && cargo deny check licenses \
+    && echo "ALL PIPELINE STEPS PASSED"
