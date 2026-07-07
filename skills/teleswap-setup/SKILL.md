@@ -9,7 +9,8 @@ description: Install and configure the TeleSwap CLI — output format, network, 
 Get from zero to a working `teleswap` with the right security posture.
 
 ## Prerequisites
-- The `teleswap` binary on PATH (`install.sh`, `cargo install`, or Docker).
+- The `teleswap` binary on PATH (`install.sh` on Linux/macOS, `install.ps1` on
+  Windows, `cargo install`, or Docker).
 
 ## Steps
 1. Verify the install and API reachability (no keys needed):

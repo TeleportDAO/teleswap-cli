@@ -33,6 +33,16 @@ TeleSwap works without custodians you have to trust blindly: an on-chain Bitcoin
 curl -fsSL https://raw.githubusercontent.com/TeleportDAO/teleswap-cli/main/install.sh | bash
 ```
 
+**Windows** (PowerShell, verifies SHA-256):
+
+```powershell
+irm https://raw.githubusercontent.com/TeleportDAO/teleswap-cli/main/install.ps1 | iex
+```
+
+Prebuilt binaries are published for Linux (x86_64/aarch64, glibc + static musl),
+macOS (Intel + Apple Silicon), and Windows (x86_64; ARM64 runs the x86_64 build
+under emulation). The installers auto-detect your OS and architecture.
+
 **From source** (Rust 1.91+):
 
 ```sh

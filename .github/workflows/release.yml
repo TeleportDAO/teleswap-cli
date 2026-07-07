@@ -1,8 +1,18 @@
 name: Release
 
-# Tag-driven release: builds signed-checksum artifacts for the four primary
-# targets and attaches them (plus SHA256SUMS) to a GitHub release. install.sh
-# downloads and verifies against SHA256SUMS.
+# Tag-driven release. Builds checksum-verified artifacts for every supported
+# platform (Linux/macOS/Windows × x86_64/aarch64, plus a static musl Linux
+# build) and attaches them — with SHA256SUMS — to a GitHub release.
+#
+# Race-free publish: the release is created as a DRAFT, all binaries are
+# uploaded to it, and only then is it flipped to published+latest. This
+# guarantees `releases/latest` (what install.sh resolves) never points at a
+# release whose assets have not finished uploading — the window that made
+# `curl … | bash` 404 on fresh releases.
+#
+# IMPORTANT for maintainers: push the tag and let this workflow create the
+# release. Do NOT pre-create/publish the release in the UI — a pre-published
+# release is visible before its assets exist and reopens the 404 window.
 
 on:
   push:
@@ -21,31 +31,56 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl # static — runs on Alpine/old glibc
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel
             target: x86_64-apple-darwin
           - os: macos-latest
             target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
-      - name: Package
+
+      # --- package: tar.gz on unix, zip on Windows -------------------------
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           NAME=teleswap-${{ github.ref_name }}-${{ matrix.target }}
-          mkdir -p dist/$NAME
-          cp target/${{ matrix.target }}/release/teleswap dist/$NAME/
-          cp README.md LICENSE DISCLAIMER.md dist/$NAME/
-          tar -C dist -czf dist/$NAME.tar.gz $NAME
+          mkdir -p "dist/$NAME"
+          cp "target/${{ matrix.target }}/release/teleswap" "dist/$NAME/"
+          cp README.md LICENSE DISCLAIMER.md "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $NAME = "teleswap-${{ github.ref_name }}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$NAME" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/teleswap.exe" "dist/$NAME/"
+          Copy-Item README.md, LICENSE, DISCLAIMER.md "dist/$NAME/"
+          Compress-Archive -Path "dist/$NAME" -DestinationPath "dist/$NAME.zip"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: tarball-${{ matrix.target }}
-          path: dist/*.tar.gz
+          name: artifact-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
 
   release:
     name: publish release
@@ -59,11 +94,22 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.zip > SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      # Create/populate the release as a DRAFT so it is not yet visible to
+      # `releases/latest` while assets attach.
+      - name: Upload assets to draft release
+        uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
           files: |
             dist/*.tar.gz
+            dist/*.zip
             dist/SHA256SUMS
-          generate_release_notes: true
+      # Only now — with every binary + SHA256SUMS attached — make it public.
+      - name: Publish (flip draft -> latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false --latest --repo "${{ github.repository }}"
