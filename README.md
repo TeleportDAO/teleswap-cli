@@ -39,9 +39,12 @@ curl -fsSL https://raw.githubusercontent.com/TeleportDAO/teleswap-cli/main/insta
 irm https://raw.githubusercontent.com/TeleportDAO/teleswap-cli/main/install.ps1 | iex
 ```
 
-Prebuilt binaries are published for Linux (x86_64/aarch64, glibc + static musl),
-macOS (Intel + Apple Silicon), and Windows (x86_64; ARM64 runs the x86_64 build
-under emulation). The installers auto-detect your OS and architecture.
+Prebuilt binaries are published for Linux (x86_64/aarch64), macOS (Intel +
+Apple Silicon), and Windows (x86_64; ARM64 runs the x86_64 build under
+emulation). The installers auto-detect your OS and architecture. On Linux the
+installer uses a **static musl** build by default, so it runs on any distro
+regardless of glibc version (and on Alpine); pass `LIBC=gnu` for a
+glibc-dynamic build.
 
 **From source** (Rust 1.91+):
 

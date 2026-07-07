@@ -41,9 +41,12 @@ mismatch; commit the resulting diff separately.
 
 Push a `vX.Y.Z` tag on main and let the workflow do the rest — **do not
 pre-create or publish the release in the GitHub UI.** The workflow builds
-Linux (x86_64/aarch64 glibc + x86_64 static musl), macOS (x86_64/aarch64), and
+Linux (x86_64/aarch64, glibc + static musl), macOS (x86_64/aarch64), and
 Windows (x86_64) artifacts — `.tar.gz` on unix, `.zip` on Windows — publishes
 `SHA256SUMS`, and `install.sh` / `install.ps1` verify checksums on install.
+`install.sh` installs the static **musl** build on Linux by default (glibc
+builds are pinned to the builder's glibc and fail on older distros), so keep the
+`*-unknown-linux-musl` targets for both arches in the matrix.
 
 The workflow attaches every binary to a **draft** release and only flips it to
 published+latest once all assets are uploaded. This is deliberate: a release
