@@ -39,8 +39,15 @@ fetch() { # url outfile
     return 1
 }
 
+# Linux defaults to the static musl build: it has no glibc dependency, so it
+# runs on every distro regardless of glibc version (a glibc build is pinned to
+# the glibc of the machine it was built on) and on musl systems like Alpine.
+# Override with LIBC=gnu to fetch the glibc-dynamic build instead.
+LIBC="${LIBC:-musl}"
+case "$LIBC" in gnu | musl) ;; *) die "LIBC must be 'musl' or 'gnu' (got '$LIBC')" ;; esac
+
 case "$(uname -s)" in
-    Linux) os="unknown-linux-gnu" ;;
+    Linux) os="unknown-linux-$LIBC" ;;
     Darwin) os="apple-darwin" ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT)
         die "this is the POSIX installer. On Windows, run in PowerShell:
@@ -52,17 +59,6 @@ case "$(uname -m)" in
     aarch64 | arm64) arch="aarch64" ;;
     *) die "unsupported architecture: $(uname -m). Build from source: cargo install --git https://github.com/$REPO" ;;
 esac
-
-# On musl systems (Alpine, etc.) the glibc build cannot run at all. Detect musl
-# and pick the static build; a prebuilt static binary exists only for x86_64.
-if [ "$os" = "unknown-linux-gnu" ] &&
-    { ldd --version 2>&1 | grep -qi musl || [ -e /lib/ld-musl-"$arch".so.1 ]; }; then
-    if [ "$arch" = "x86_64" ]; then
-        os="unknown-linux-musl"
-    else
-        die "no prebuilt musl binary for $arch. Build from source: cargo install --git https://github.com/$REPO"
-    fi
-fi
 target="$arch-$os"
 
 if [ "$VERSION" = "latest" ]; then
