@@ -34,6 +34,14 @@ fn parse_rpc_url(rpc_url: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
+/// The chain id the RPC endpoint is serving (`eth_chainId`).
+pub async fn chain_id(provider: &DynProvider) -> Result<u64> {
+    provider
+        .get_chain_id()
+        .await
+        .map_err(|e| evm_error("failed to read chain id from the RPC", &e.to_string()))
+}
+
 /// Read-only provider.
 pub fn read_provider(rpc_url: &str) -> Result<DynProvider> {
     let url = parse_rpc_url(rpc_url)?;

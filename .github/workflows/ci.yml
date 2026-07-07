@@ -69,7 +69,9 @@ jobs:
       - run: cargo install cargo-audit --locked
       - run: cargo install cargo-deny --locked
       - run: cargo audit
-      - run: cargo deny check licenses
+      # Gate advisories too (not just licenses): a NEW RustSec advisory fails
+      # the build. Known, accepted advisories are documented in deny.toml.
+      - run: cargo deny check licenses advisories
 
   docker:
     name: docker build

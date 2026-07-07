@@ -45,12 +45,7 @@ pub fn sign_and_finalize(psbt: &mut Psbt, signer: &BtcSigner) -> Result<SignedTx
 
     // Taproot sighashes commit to every spent output, so collect them all
     // up front (all inputs in a TeleSwap wrap PSBT belong to the signer).
-    let prevouts: Vec<TxOut> = psbt
-        .inputs
-        .iter()
-        .enumerate()
-        .map(|(i, input)| spent_output(psbt, i, input))
-        .collect::<Result<_>>()?;
+    let prevouts = resolve_prevouts(psbt)?;
 
     let fee_sats = compute_fee(&tx, &prevouts);
 
@@ -100,6 +95,15 @@ pub fn sign_and_finalize(psbt: &mut Psbt, signer: &BtcSigner) -> Result<SignedTx
     })
 }
 
+/// Resolve every input's spent `TxOut` (from witness_utxo/non_witness_utxo).
+fn resolve_prevouts(psbt: &Psbt) -> Result<Vec<TxOut>> {
+    psbt.inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| spent_output(psbt, i, input))
+        .collect()
+}
+
 /// Resolve the TxOut an input spends, from witness_utxo or non_witness_utxo.
 fn spent_output(psbt: &Psbt, index: usize, input: &bitcoin::psbt::Input) -> Result<TxOut> {
     if let Some(ref utxo) = input.witness_utxo {
@@ -130,6 +134,126 @@ fn compute_fee(tx: &Transaction, prevouts: &[TxOut]) -> Option<u64> {
     let total_in: u64 = prevouts.iter().map(|o| o.value.to_sat()).sum();
     let total_out: u64 = tx.output.iter().map(|o| o.value.to_sat()).sum();
     total_in.checked_sub(total_out)
+}
+
+/// Fail-closed policy for an API-built wrap PSBT.
+///
+/// [`sign_and_finalize`] only proves each *input* is ours. These checks prove
+/// the *outputs* match what the user agreed to, so a compromised API (or a
+/// malicious `--api-url`) cannot craft a PSBT that drains the wallet to an
+/// attacker, redirects the change, inflates the fee, or re-points the minted
+/// tokens to a different EVM recipient. Everything is validated against the
+/// parsed PSBT transaction and its resolved prevouts — never the API's JSON
+/// decomposition (`outputs`/`change`/`fee`/`possibleTxId`), which is equally
+/// untrusted.
+pub struct WrapPolicy<'a> {
+    /// The configured signer; its address is an implicit change destination.
+    pub signer: &'a BtcSigner,
+    /// Explicit `--change-address` script, when the user set one.
+    pub change_script: Option<ScriptBuf>,
+    /// The wrap amount the user confirmed, in satoshis.
+    pub amount_sats: u64,
+    /// The 20-byte EVM recipient the minted tokens must be committed to.
+    pub recipient_evm: [u8; 20],
+    /// Sweep mode (`--full-amount`): the locker payment is bounded by the
+    /// wallet balance rather than the nominal amount, so the exact-amount
+    /// check is relaxed to an upper bound.
+    pub full_amount: bool,
+    /// Upper bound on the acceptable Bitcoin network fee (satoshis).
+    pub max_fee_sats: u64,
+}
+
+/// Verify an unsigned wrap PSBT against [`WrapPolicy`]; error (fail closed)
+/// on anything that would move funds contrary to what the user approved.
+pub fn validate_wrap_psbt(psbt: &Psbt, policy: &WrapPolicy) -> Result<()> {
+    let tx = &psbt.unsigned_tx;
+    let prevouts = resolve_prevouts(psbt)?;
+    let total_in: u64 = prevouts.iter().map(|o| o.value.to_sat()).sum();
+    let total_out: u64 = tx.output.iter().map(|o| o.value.to_sat()).sum();
+    let fee = total_in.checked_sub(total_out).ok_or_else(|| {
+        TeleswapError::Bitcoin(
+            "wrap PSBT outputs exceed inputs (would create value); refusing to sign".into(),
+        )
+    })?;
+    if fee > policy.max_fee_sats {
+        return Err(TeleswapError::Bitcoin(format!(
+            "wrap PSBT fee {fee} sats exceeds the safety limit of {} sats; \
+             refusing to sign (possible compromised API or --api-url)",
+            policy.max_fee_sats
+        )));
+    }
+
+    // Outputs paying an address the user controls are change, not an outflow.
+    let own = policy.signer.address.script_pubkey();
+
+    let mut op_return_outputs = 0usize;
+    let mut recipient_committed = false;
+    let mut payment_sats: u64 = 0;
+    let mut payment_outputs = 0usize;
+
+    for out in &tx.output {
+        let spk = &out.script_pubkey;
+        if spk.is_op_return() {
+            op_return_outputs += 1;
+            if out.value != Amount::ZERO {
+                return Err(TeleswapError::Bitcoin(format!(
+                    "wrap PSBT OP_RETURN output carries {} sats; refusing to sign",
+                    out.value.to_sat()
+                )));
+            }
+            // The request payload commits to the EVM recipient; a compromised
+            // API redirecting the mint would drop those bytes.
+            if spk
+                .as_bytes()
+                .windows(policy.recipient_evm.len())
+                .any(|w| w == policy.recipient_evm)
+            {
+                recipient_committed = true;
+            }
+        } else if *spk == own || policy.change_script.as_ref() == Some(spk) {
+            // Change back to the user — not an outflow.
+        } else {
+            payment_sats = payment_sats.saturating_add(out.value.to_sat());
+            payment_outputs += 1;
+        }
+    }
+
+    if op_return_outputs != 1 {
+        return Err(TeleswapError::Bitcoin(format!(
+            "wrap PSBT has {op_return_outputs} OP_RETURN outputs (expected exactly 1); \
+             refusing to sign"
+        )));
+    }
+    if !recipient_committed {
+        return Err(TeleswapError::Bitcoin(
+            "wrap PSBT OP_RETURN does not commit to your EVM recipient; the minted \
+             tokens could be redirected — refusing to sign (possible compromised API \
+             or --api-url)"
+                .into(),
+        ));
+    }
+    if payment_outputs != 1 {
+        return Err(TeleswapError::Bitcoin(format!(
+            "wrap PSBT pays {payment_outputs} non-change outputs (expected exactly 1 \
+             locker deposit); refusing to sign (possible compromised API or --api-url)"
+        )));
+    }
+    // The single non-change payment is the locker deposit. It must not exceed
+    // what the user agreed to wrap; outside sweep mode it must equal it.
+    if policy.full_amount {
+        if payment_sats > total_in {
+            return Err(TeleswapError::Bitcoin(
+                "wrap PSBT locker deposit exceeds total inputs; refusing to sign".into(),
+            ));
+        }
+    } else if payment_sats != policy.amount_sats {
+        return Err(TeleswapError::Bitcoin(format!(
+            "wrap PSBT sends {payment_sats} sats to the locker but you approved \
+             {} sats; refusing to sign (possible compromised API or --api-url)",
+            policy.amount_sats
+        )));
+    }
+    Ok(())
 }
 
 fn ecdsa_sig_bytes(
@@ -418,5 +542,104 @@ mod tests {
     fn rejects_garbage_psbt() {
         assert!(parse_psbt("definitely-not-a-psbt").is_err());
         assert!(parse_psbt("cHNidP8BAAAA").is_err());
+    }
+
+    // ---- WrapPolicy fail-closed output validation ------------------------
+
+    /// The EVM recipient committed in the `wrap_unsigned_polygon` OP_RETURN.
+    const RECIPIENT: [u8; 20] = [
+        0x9b, 0xa9, 0x3c, 0x49, 0x5b, 0xec, 0xac, 0xb6, 0x3f, 0xc2, 0xb9, 0xcd, 0xbb, 0x6e, 0x8a,
+        0x22, 0x08, 0xa1, 0x36, 0x63,
+    ];
+
+    fn wrap_policy(signer: &BtcSigner) -> WrapPolicy<'_> {
+        WrapPolicy {
+            signer,
+            change_script: None,
+            amount_sats: 100_000, // fixture wraps 0.001 BTC
+            recipient_evm: RECIPIENT,
+            full_amount: false,
+            max_fee_sats: 1_000_000,
+        }
+    }
+
+    #[test]
+    fn wrap_policy_accepts_the_honest_fixture_psbt() {
+        let signer = signer(BtcAddressType::P2wpkh);
+        let psbt = fixture_psbt("wrap_unsigned_polygon");
+        // Sanity: the fixture really is 3 outputs (locker, OP_RETURN, change).
+        assert_eq!(psbt.unsigned_tx.output.len(), 3);
+        assert!(validate_wrap_psbt(&psbt, &wrap_policy(&signer)).is_ok());
+    }
+
+    #[test]
+    fn wrap_policy_rejects_drained_change_to_attacker() {
+        // Malicious API: redirect the "change" to an address we don't own
+        // (reuse the locker script as a stand-in foreign address). Now two
+        // outputs are non-change → the single-payment invariant fails.
+        let signer = signer(BtcAddressType::P2wpkh);
+        let mut psbt = fixture_psbt("wrap_unsigned_polygon");
+        let foreign = psbt.unsigned_tx.output[0].script_pubkey.clone();
+        psbt.unsigned_tx.output[2].script_pubkey = foreign;
+        let err = validate_wrap_psbt(&psbt, &wrap_policy(&signer)).unwrap_err();
+        assert!(err.to_string().contains("non-change outputs"), "{err}");
+    }
+
+    #[test]
+    fn wrap_policy_rejects_inflated_locker_payment() {
+        // Malicious API: send more than the user approved to the locker.
+        let signer = signer(BtcAddressType::P2wpkh);
+        let mut psbt = fixture_psbt("wrap_unsigned_polygon");
+        psbt.unsigned_tx.output[0].value = Amount::from_sat(200_000);
+        // Balance it by shrinking change so inputs still cover outputs.
+        psbt.unsigned_tx.output[2].value = Amount::from_sat(299_532);
+        let err = validate_wrap_psbt(&psbt, &wrap_policy(&signer)).unwrap_err();
+        assert!(err.to_string().contains("approved 100000 sats"), "{err}");
+    }
+
+    #[test]
+    fn wrap_policy_rejects_redirected_mint_recipient() {
+        // The BTC still goes to the locker, but the OP_RETURN commits to a
+        // different EVM address — the minted tokens would land elsewhere.
+        let signer = signer(BtcAddressType::P2wpkh);
+        let psbt = fixture_psbt("wrap_unsigned_polygon");
+        let mut policy = wrap_policy(&signer);
+        policy.recipient_evm = [0xab; 20]; // not the committed recipient
+        let err = validate_wrap_psbt(&psbt, &policy).unwrap_err();
+        assert!(err.to_string().contains("does not commit"), "{err}");
+    }
+
+    #[test]
+    fn wrap_policy_rejects_missing_op_return() {
+        let signer = signer(BtcAddressType::P2wpkh);
+        let mut psbt = fixture_psbt("wrap_unsigned_polygon");
+        psbt.unsigned_tx.output.remove(1); // drop the OP_RETURN
+        let err = validate_wrap_psbt(&psbt, &wrap_policy(&signer)).unwrap_err();
+        assert!(err.to_string().contains("OP_RETURN"), "{err}");
+    }
+
+    #[test]
+    fn wrap_policy_rejects_fee_over_the_cap() {
+        // Malicious API: burn the surplus as miner fee by zeroing the change.
+        let signer = signer(BtcAddressType::P2wpkh);
+        let mut psbt = fixture_psbt("wrap_unsigned_polygon");
+        psbt.unsigned_tx.output.remove(2); // remove change → fee = 400k sats
+        let mut policy = wrap_policy(&signer);
+        policy.max_fee_sats = 1_000; // realistic cap
+        let err = validate_wrap_psbt(&psbt, &policy).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds the safety limit"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn wrap_policy_rejects_wrong_approved_amount() {
+        // The PSBT is honest but the user approved a different amount.
+        let signer = signer(BtcAddressType::P2wpkh);
+        let psbt = fixture_psbt("wrap_unsigned_polygon");
+        let mut policy = wrap_policy(&signer);
+        policy.amount_sats = 250_000;
+        assert!(validate_wrap_psbt(&psbt, &policy).is_err());
     }
 }

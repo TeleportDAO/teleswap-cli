@@ -56,7 +56,11 @@ pub async fn run(ctx: &AppContext) -> Result<()> {
                 if line.is_empty() {
                     continue;
                 }
-                let _ = rl.add_history_entry(line);
+                // Never persist a line that embeds key material to the on-disk
+                // history file (or in-session recall). The command still runs.
+                if !line_has_secret(line) {
+                    let _ = rl.add_history_entry(line);
+                }
                 match line {
                     "exit" | "quit" => break,
                     "help" | "?" => {
@@ -198,6 +202,25 @@ fn print_shell_help() {
     println!("Use --help on any command for its flags.");
 }
 
+/// True when a command line embeds key material that must not be written to
+/// the persistent history file. The stdin/file key sources carry no secret in
+/// the line itself and are deliberately not matched.
+fn line_has_secret(line: &str) -> bool {
+    // Flags whose value on the line IS the secret. Matched as whole tokens so
+    // the `--*-key-file` / `--*-key-stdin` variants (no inline secret) don't
+    // trip the check.
+    const SECRET_FLAGS: &[&str] = &["--btc-key", "--evm-key", "--btc-mnemonic", "--evm-mnemonic"];
+    let mut tokens = line.split(|c: char| c.is_whitespace() || c == '=');
+    if tokens.any(|tok| SECRET_FLAGS.contains(&tok)) {
+        return true;
+    }
+    // `config set keys.<...> <value>` persists a secret via its arguments.
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words.first() == Some(&"config")
+        && words.get(1) == Some(&"set")
+        && words.get(2).is_some_and(|k| k.starts_with("keys."))
+}
+
 /// Split a shell line into words with simple quoting rules.
 fn shell_words(line: &str) -> Vec<String> {
     let mut words = Vec::new();
@@ -243,6 +266,27 @@ mod tests {
         assert_eq!(shell_words("status 'a b'"), vec!["status", "a b"]);
         assert_eq!(shell_words("a\\ b"), vec!["a b"]);
         assert_eq!(shell_words("   "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn secret_bearing_lines_are_kept_out_of_history() {
+        // Inline key/mnemonic flags, in both `--flag value` and `--flag=value`
+        // forms, and `config set keys.*` must be treated as secret.
+        assert!(line_has_secret(
+            "wrap --amount 0.001 --to polygon --btc-key L1aW4aub..."
+        ));
+        assert!(line_has_secret("unwrap --evm-key=0xabc123 --from ethereum"));
+        assert!(line_has_secret("wrap --btc-mnemonic \"a b c d\""));
+        assert!(line_has_secret("config set keys.btcPrivateKey L1aW..."));
+
+        // Non-secret sources and ordinary commands must be recallable.
+        assert!(!line_has_secret(
+            "wrap --amount 0.001 --btc-key-file /run/k"
+        ));
+        assert!(!line_has_secret("wrap --btc-key-stdin --to polygon"));
+        assert!(!line_has_secret("config set settings.testnet true"));
+        assert!(!line_has_secret("price BTC ETH"));
+        assert!(!line_has_secret("quote wrap --amount 0.01 --to polygon"));
     }
 
     #[test]

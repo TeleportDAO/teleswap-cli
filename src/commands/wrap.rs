@@ -13,8 +13,15 @@ use super::quote::{fetch_wrap_quote, wrap_quote_pairs};
 use crate::AppContext;
 use crate::amounts;
 use crate::assets;
-use crate::btcwallet::psbt::{parse_psbt, sign_and_finalize};
+use crate::btcwallet::psbt::{WrapPolicy, parse_psbt, sign_and_finalize, validate_wrap_psbt};
 use crate::btcwallet::validate_evm_address;
+
+/// Upper bound on an acceptable Bitcoin network fee for a wrap. A wrap is a
+/// small (few-input, three-output) transaction, so even in a congested
+/// mempool the honest fee is far below this; the cap exists only to stop a
+/// compromised API from draining the surplus above the wrap amount into the
+/// miner fee. 0.01 BTC.
+const MAX_WRAP_FEE_SATS: u64 = 1_000_000;
 use crate::errors::{Result, TeleswapError};
 use crate::output::{CommandOutput, verbose, warn};
 use crate::wallet::require_btc_signer;
@@ -58,10 +65,13 @@ pub async fn execute(ctx: &AppContext, args: WrapArgs) -> Result<CommandOutput> 
             }
         },
     };
-    validate_evm_address(&recipient)?;
-    if let Some(ref change) = args.change_address {
-        crate::btcwallet::validate_btc_address(change, ctx.btc_network())?;
-    }
+    let recipient_addr = validate_evm_address(&recipient)?;
+    let change_script = match &args.change_address {
+        Some(change) => {
+            Some(crate::btcwallet::validate_btc_address(change, ctx.btc_network())?.script_pubkey())
+        }
+        None => None,
+    };
 
     // 3. Quote and display it.
     let quote =
@@ -162,7 +172,23 @@ pub async fn execute(ctx: &AppContext, args: WrapArgs) -> Result<CommandOutput> 
         ),
     );
 
-    // 7. --psbt-only: print and stop.
+    // 7. Fail-closed PSBT policy check: the API decides the outputs, so
+    //    independently verify the parsed transaction pays the locker exactly
+    //    what was approved, returns change to us, commits the mint to our EVM
+    //    recipient, and keeps the fee sane — before we ever sign, and even for
+    //    --psbt-only (an externally-signed malicious PSBT is just as harmful).
+    let mut psbt = parse_psbt(&unsigned.unsigned_transaction)?;
+    let policy = WrapPolicy {
+        signer,
+        change_script,
+        amount_sats: amounts::btc_to_sats(amounts::parse_btc(&quote.amount_btc)?)?,
+        recipient_evm: recipient_addr.into_array(),
+        full_amount: args.full_amount,
+        max_fee_sats: MAX_WRAP_FEE_SATS,
+    };
+    validate_wrap_psbt(&psbt, &policy)?;
+
+    // 8. --psbt-only: print and stop.
     if args.psbt_only {
         let pairs = vec![
             ("PSBT (base64)", unsigned.unsigned_transaction.clone()),
@@ -197,8 +223,7 @@ pub async fn execute(ctx: &AppContext, args: WrapArgs) -> Result<CommandOutput> 
         ]));
     }
 
-    // 8. Sign locally and sanity-check against the API's prediction.
-    let mut psbt = parse_psbt(&unsigned.unsigned_transaction)?;
+    // 9. Sign locally and sanity-check against the API's prediction.
     let signed = sign_and_finalize(&mut psbt, signer)?;
     if let Some(expected) = &unsigned.possible_tx_id
         && expected != &signed.txid
@@ -221,7 +246,7 @@ pub async fn execute(ctx: &AppContext, args: WrapArgs) -> Result<CommandOutput> 
         ));
     }
 
-    // 9. --no-broadcast: print raw hex and stop.
+    // 10. --no-broadcast: print raw hex and stop.
     if args.no_broadcast {
         let pairs = vec![
             ("Signed txid", signed.txid.clone()),
@@ -253,7 +278,7 @@ pub async fn execute(ctx: &AppContext, args: WrapArgs) -> Result<CommandOutput> 
         ]));
     }
 
-    // 10. Broadcast.
+    // 11. Broadcast.
     let btc = ctx.bitcoin()?;
     let txid = btc.broadcast(&signed.raw_hex, &signed.txid).await?;
     let explorer = assets::explorer_tx_url("bitcoin", &txid, ctx.testnet);

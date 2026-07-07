@@ -27,7 +27,20 @@ multiple-versions = "allow"
 
 [advisories]
 db-path = "$CARGO_HOME/advisory-dbs"
+# num-bigint 0.4.7 (transitive via ark-ff → alloy-primitives) is yanked with
+# no in-range replacement; surface it but do not fail the build on it.
 yanked = "warn"
+# Unmaintained-crate advisories accepted with rationale. All three are
+# BUILD-TIME proc-macro / derive helpers pulled transitively through alloy —
+# they do not ship in the released binary, so they never touch key material or
+# network input at runtime. There is no drop-in replacement today; revisit on
+# each alloy bump. (`cargo deny check advisories` is CI-gated, so a NEW
+# advisory still fails the build.)
+ignore = [
+    "RUSTSEC-2024-0388", # derivative unmaintained — via ark-ff (alloy-primitives)
+    "RUSTSEC-2024-0436", # paste unmaintained — via alloy-primitives
+    "RUSTSEC-2026-0173", # proc-macro-error2 unmaintained — via alloy-sol-macro
+]
 
 [sources]
 unknown-registry = "deny"

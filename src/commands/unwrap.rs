@@ -16,8 +16,46 @@ use crate::assets;
 use crate::btcwallet::validate_btc_address;
 use crate::errors::{Result, TeleswapError};
 use crate::evm::{self, GasOverrides, encode};
-use crate::output::{CommandOutput, verbose};
+use crate::output::{CommandOutput, verbose, warn};
 use crate::wallet::require_evm_signer;
+
+/// Method names the CLI will call on the pinned unwrap contract. Every entry
+/// is a burn/unwrap entrypoint defined in the vendored CCBurnRouter /
+/// EthConnector ABIs — never an admin method like `setLockers` or
+/// `emergencyWithdraw` that also lives in those ABIs.
+const UNWRAP_METHODS: &[&str] = &[
+    "swapAndUnwrap",
+    "unwrap",
+    "swapAndUnwrapV2",
+    "swapAndUnwrapRune",
+];
+
+fn is_unwrap_method(method: &str) -> bool {
+    UNWRAP_METHODS.contains(&method)
+}
+
+/// Confirm the API-returned unwrap contract is the one vendored config pins
+/// for this route. Returns `Ok(true)` when pinned and matching, `Ok(false)`
+/// when the network/env has no vendored pin (caller should warn), and an
+/// error (fail closed) when a pin exists but the address differs.
+fn verify_unwrap_contract(network: &str, testnet: bool, contract: &Address) -> Result<bool> {
+    match assets::expected_unwrap_contract(network, testnet) {
+        Some(expected) => {
+            let expected_addr: Address = expected
+                .parse()
+                .map_err(|_| TeleswapError::Parse("invalid vendored contract address".into()))?;
+            if *contract != expected_addr {
+                return Err(TeleswapError::Validation(format!(
+                    "API returned unwrap contract {contract} but vendored config pins {network} \
+                     unwraps to {expected_addr}; refusing to sign (possible compromised API or \
+                     --api-url)"
+                )));
+            }
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
 
 pub struct UnwrapArgs {
     pub amount: String,
@@ -89,6 +127,30 @@ pub async fn execute(ctx: &AppContext, args: UnwrapArgs) -> Result<CommandOutput
         .map_err(|_| TeleswapError::Parse("invalid value field from API".into()))?;
     let input_amount_units = U256::from_str_radix(&quote.input_amount, 10)
         .map_err(|_| TeleswapError::Parse("invalid input amount".into()))?;
+
+    // Fail-closed policy: the API is untrusted for anything that moves funds.
+    // Constrain the method to a known unwrap entrypoint and pin the contract
+    // (which is also the ERC-20 approval spender) to vendored config, before
+    // this call is displayed, approved, or externally signed via --inputs-only.
+    if !is_unwrap_method(&inputs.method) {
+        return Err(TeleswapError::Validation(format!(
+            "API returned method {:?} which is not a recognized unwrap entrypoint; refusing to \
+             sign (possible compromised API or --api-url)",
+            inputs.method
+        )));
+    }
+    let contract: Address = inputs
+        .contract_address
+        .parse()
+        .map_err(|_| TeleswapError::Parse("invalid contract address from API".into()))?;
+    if !verify_unwrap_contract(&args.from_network, ctx.testnet, &contract)? {
+        warn(&format!(
+            "could not verify the unwrap contract {contract} against vendored config for {} ({}); \
+             proceed only if you trust this endpoint",
+            args.from_network,
+            if ctx.testnet { "testnet" } else { "mainnet" },
+        ));
+    }
 
     let mut pairs = unwrap_quote_pairs(&quote, &args.from_network);
     pairs.insert(
@@ -171,10 +233,21 @@ pub async fn execute(ctx: &AppContext, args: UnwrapArgs) -> Result<CommandOutput
     verbose(ctx.verbose, &format!("using RPC {rpc_url}"));
     let provider = evm::wallet_provider(&rpc_url, wallet.signer.clone())?;
 
-    let contract: Address = inputs
-        .contract_address
-        .parse()
-        .map_err(|_| TeleswapError::Parse("invalid contract address from API".into()))?;
+    // Guard against a wrong or hostile RPC: the chain we are about to sign a
+    // transaction for must match the network the user selected. Testnet chain
+    // ids are not vendored, so this is enforced on mainnet only.
+    if !ctx.testnet
+        && let Some(expected_chain) = assets::chain_id(&args.from_network)
+    {
+        let actual_chain = evm::chain_id(&provider).await?;
+        if actual_chain != expected_chain {
+            return Err(TeleswapError::Validation(format!(
+                "the RPC reports chain id {actual_chain} but {} is chain id {expected_chain}; \
+                 refusing to sign (wrong --rpc-url or a compromised RPC list)",
+                args.from_network
+            )));
+        }
+    }
 
     // 6. Approval when the funds are pulled via transferFrom. The API
     //    signals a native-carried route by attaching a value exactly equal
@@ -243,20 +316,19 @@ pub async fn execute(ctx: &AppContext, args: UnwrapArgs) -> Result<CommandOutput
         }
     }
 
-    // 7. Encode the unwrap call: prefer the API's inline methodABI, fall
-    //    back to the vendored ABI for the contract family.
-    let function = match &inputs.method_abi {
-        Some(fragment) => encode::function_from_fragment(fragment)?,
-        None => {
-            let is_base = assets::network_kind(&args.from_network) == "base";
-            let abi_json = if is_base {
-                assets::CCBURN_ROUTER_ABI
-            } else {
-                assets::ETH_CONNECTOR_ABI
-            };
-            encode::find_function(abi_json, &inputs.method, inputs.inputs.params.len())?
-        }
+    // 7. Encode the unwrap call against the *vendored* ABI only — never the
+    //    API's inline `methodABI`. The contract is pinned and the method is
+    //    whitelisted above, so the vendored ABI is authoritative and a hostile
+    //    `methodABI` cannot change what we sign. (A unit test proves the
+    //    vendored ABI reproduces the API's methodABI byte-for-byte for the
+    //    cross-chain route.)
+    let is_base = assets::network_kind(&args.from_network) == "base";
+    let abi_json = if is_base {
+        assets::CCBURN_ROUTER_ABI
+    } else {
+        assets::ETH_CONNECTOR_ABI
     };
+    let function = encode::find_function(abi_json, &inputs.method, inputs.inputs.params.len())?;
     let calldata = encode::encode_call(&function, &inputs.inputs.params)?;
     verbose(
         ctx.verbose,
@@ -349,4 +421,46 @@ pub async fn execute(ctx: &AppContext, args: UnwrapArgs) -> Result<CommandOutput
             format!("Track it with: teleswap status {} --watch", outcome.tx_hash),
         ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unwrap_entrypoints_are_accepted() {
+        assert!(is_unwrap_method("swapAndUnwrap"));
+        assert!(is_unwrap_method("unwrap"));
+        // Admin methods that live in the same ABIs must be rejected.
+        assert!(!is_unwrap_method("emergencyWithdraw"));
+        assert!(!is_unwrap_method("setLockers"));
+        assert!(!is_unwrap_method("transferOwnership"));
+        assert!(!is_unwrap_method("approve"));
+    }
+
+    #[test]
+    fn contract_pin_matches_vendored_config() {
+        let ccburn: Address = "0x0009876C47F6b2f0BCB41eb9729736757486c75f"
+            .parse()
+            .unwrap();
+        let connector: Address = "0xFA1B28052Bd8087B1CF64eE9429FEB324e95B0ff"
+            .parse()
+            .unwrap();
+        // Base network burns through ccBurnAddress; cross-chain via connector.
+        assert!(verify_unwrap_contract("polygon", false, &ccburn).unwrap());
+        assert!(verify_unwrap_contract("ethereum", false, &connector).unwrap());
+        // Networks with no vendored pin return false (caller warns).
+        assert!(!verify_unwrap_contract("notachain", false, &ccburn).unwrap());
+    }
+
+    #[test]
+    fn contract_pin_rejects_attacker_address() {
+        let attacker: Address = "0x000000000000000000000000000000000000dead"
+            .parse()
+            .unwrap();
+        // A compromised API pointing polygon at an attacker contract fails
+        // closed rather than approving/calling it.
+        let err = verify_unwrap_contract("polygon", false, &attacker).unwrap_err();
+        assert!(err.to_string().contains("vendored config pins"), "{err}");
+    }
 }

@@ -3,8 +3,15 @@
 # @teleportdao npm packages into assets/ (checked into git and embedded
 # into the binary via include_str!).
 #
-# Requirements: curl, tar, node (>= 16), jq.
+# Requirements: curl, tar, node (>= 16), jq, openssl.
 # Usage: scripts/vendor-assets.sh [version]
+#
+# Supply-chain note: each tarball is verified against the integrity hash the
+# npm registry publishes for that exact version BEFORE it is extracted or its
+# code is `require`d below. This pins us to the authentic published artifact
+# (defeating a tampered/MITM'd download). It does NOT sandbox the `require`
+# calls themselves — run this script in a container/VM if you do not trust the
+# @teleportdao packages' build-time code execution.
 set -euo pipefail
 
 VERSION="${1:-4.1.0}"
@@ -16,10 +23,39 @@ trap 'rm -rf "$WORK"' EXIT
 fetch() { # pkg
     local pkg="$1"
     local url="$REGISTRY/@teleportdao/$pkg/-/$pkg-$VERSION.tgz"
+    local meta_url="$REGISTRY/@teleportdao/$pkg/$VERSION"
     echo "Fetching @teleportdao/$pkg@$VERSION"
     curl -sSfL --retry 3 -m 120 "$url" -o "$WORK/$pkg.tgz"
+    verify_integrity "$pkg" "$meta_url"
     mkdir -p "$WORK/$pkg"
     tar xzf "$WORK/$pkg.tgz" -C "$WORK/$pkg"
+}
+
+# Verify a downloaded tarball against the registry's published integrity hash
+# (SRI "sha512-<base64>"), falling back to the legacy sha1 shasum. Fails hard
+# on any mismatch or when no hash is published — before the tarball is trusted.
+verify_integrity() { # pkg meta_url
+    local pkg="$1" meta_url="$2" meta integrity shasum algo want got
+    meta="$(curl -sSfL --retry 3 -m 60 "$meta_url")"
+    integrity="$(printf '%s' "$meta" | jq -r '.dist.integrity // empty')"
+    if [ -n "$integrity" ]; then
+        algo="${integrity%%-*}"          # e.g. sha512
+        want="${integrity#*-}"           # base64 digest
+        got="$(openssl dgst "-$algo" -binary "$WORK/$pkg.tgz" | openssl base64 -A)"
+        if [ "$got" != "$want" ]; then
+            echo "INTEGRITY MISMATCH for $pkg: expected $integrity, got $algo-$got" >&2
+            exit 1
+        fi
+        echo "  integrity OK ($algo)"
+        return
+    fi
+    shasum="$(printf '%s' "$meta" | jq -r '.dist.shasum // empty')"
+    got="$(sha1sum "$WORK/$pkg.tgz" | awk '{print $1}')"
+    if [ -z "$shasum" ] || [ "$got" != "$shasum" ]; then
+        echo "SHASUM MISMATCH for $pkg: expected ${shasum:-<none published>}, got $got" >&2
+        exit 1
+    fi
+    echo "  shasum OK (sha1)"
 }
 
 fetch contracts-helper

@@ -85,6 +85,25 @@ pub fn chain_id(network: &str) -> Option<u64> {
     chains()["chains"][network]["chainId"].as_u64()
 }
 
+/// The contract address the API is expected to return for an unwrap on
+/// `network`, pinned to vendored config. Base-classified networks burn
+/// directly through their `ccBurnAddress`; cross-chain networks route through
+/// their `connectorAddress`.
+///
+/// Returns `None` when no address is pinned for this network/env (e.g. the
+/// testnet entries that ship empty) — the caller must warn rather than trust
+/// silently, since there is nothing to compare against.
+pub fn expected_unwrap_contract(network: &str, testnet: bool) -> Option<String> {
+    let env = if testnet { "testnet" } else { "mainnet" };
+    let c = contracts();
+    let addr = match network_kind(network) {
+        "base" => c["contracts"][network][env]["ccBurnAddress"].as_str(),
+        "cross-chain" => c["connectors"][network][env]["connectorAddress"].as_str(),
+        _ => None,
+    };
+    addr.filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// TeleSwap script-type numbers (`addressTypesNumber` in @teleportdao/configs).
 pub fn address_type_number(address_type: &str) -> Option<u8> {
     chains()["addressTypesNumber"][address_type]
@@ -175,6 +194,28 @@ mod tests {
         assert_eq!(address_type_number("p2wpkh"), Some(3));
         assert_eq!(address_type_number("p2wsh"), Some(4));
         assert_eq!(address_type_number("p2tr"), Some(5));
+    }
+
+    #[test]
+    fn expected_unwrap_contract_pins_known_routes() {
+        // Base network → ccBurnAddress; cross-chain → connectorAddress.
+        assert_eq!(
+            expected_unwrap_contract("polygon", false).unwrap(),
+            "0x0009876C47F6b2f0BCB41eb9729736757486c75f"
+        );
+        assert_eq!(
+            expected_unwrap_contract("ethereum", false).unwrap(),
+            "0xFA1B28052Bd8087B1CF64eE9429FEB324e95B0ff"
+        );
+        // Polygon ships a testnet ccBurn address.
+        assert_eq!(
+            expected_unwrap_contract("polygon", true).unwrap(),
+            "0x53ADA34D465c80e38B8d8188023c3F9F08602b1F"
+        );
+        // Unknown network and empty testnet connectors are unpinnable.
+        assert_eq!(expected_unwrap_contract("notachain", false), None);
+        assert!(expected_unwrap_contract("ethereum", true).is_some());
+        assert_eq!(expected_unwrap_contract("arbitrum", true), None);
     }
 
     #[test]
