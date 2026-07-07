@@ -4,6 +4,8 @@
 # ~/.local/bin (or INSTALL_DIR).
 #
 #   curl -fsSL https://raw.githubusercontent.com/TeleportDAO/teleswap-cli/main/install.sh | bash
+#
+# Windows users: run install.ps1 in PowerShell instead (see README).
 set -euo pipefail
 
 REPO="TeleportDAO/teleswap-cli"
@@ -23,16 +25,44 @@ else
     die "sha256sum or shasum is required for checksum verification"
 fi
 
+# curl with retries — rides out transient CDN blips and the brief window right
+# after a release is published but its assets are still uploading (both surface
+# as a 404 that a moment later succeeds). Returns non-zero only after retries.
+fetch() { # url outfile
+    curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused "$1" -o "$2" 2>/dev/null && return 0
+    # Older curl lacks --retry-all-errors, so retry 404s ourselves.
+    local i
+    for i in 1 2 3 4 5; do
+        sleep 2
+        curl -fsSL "$1" -o "$2" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 case "$(uname -s)" in
     Linux) os="unknown-linux-gnu" ;;
     Darwin) os="apple-darwin" ;;
+    MINGW* | MSYS* | CYGWIN* | Windows_NT)
+        die "this is the POSIX installer. On Windows, run in PowerShell:
+  irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
     *) die "unsupported OS: $(uname -s). Build from source: cargo install --git https://github.com/$REPO" ;;
 esac
 case "$(uname -m)" in
     x86_64 | amd64) arch="x86_64" ;;
     aarch64 | arm64) arch="aarch64" ;;
-    *) die "unsupported architecture: $(uname -m)" ;;
+    *) die "unsupported architecture: $(uname -m). Build from source: cargo install --git https://github.com/$REPO" ;;
 esac
+
+# On musl systems (Alpine, etc.) the glibc build cannot run at all. Detect musl
+# and pick the static build; a prebuilt static binary exists only for x86_64.
+if [ "$os" = "unknown-linux-gnu" ] &&
+    { ldd --version 2>&1 | grep -qi musl || [ -e /lib/ld-musl-"$arch".so.1 ]; }; then
+    if [ "$arch" = "x86_64" ]; then
+        os="unknown-linux-musl"
+    else
+        die "no prebuilt musl binary for $arch. Build from source: cargo install --git https://github.com/$REPO"
+    fi
+fi
 target="$arch-$os"
 
 if [ "$VERSION" = "latest" ]; then
@@ -47,9 +77,21 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 say "Downloading $name.tar.gz ..."
-curl -fsSL "$base/$name.tar.gz" -o "$tmp/$name.tar.gz" ||
-    die "download failed — is there a $target build for $VERSION?"
-curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "SHA256SUMS download failed"
+if ! fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"; then
+    # Distinguish "still uploading" from "this platform was not built" by
+    # listing what the release actually has, so the message is actionable.
+    avail="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/tags/$VERSION" 2>/dev/null |
+        grep -o '"name": *"[^"]*"' | cut -d'"' -f4 | grep -E '\.(tar\.gz|zip)$' || true)"
+    say "Could not download $name.tar.gz from $VERSION."
+    if [ -z "$avail" ]; then
+        say "The release has no assets yet — it may still be publishing. Try again in a minute."
+    else
+        say "No asset for $target in $VERSION. Available assets:"
+        printf '%s\n' "$avail" | sed 's/^/  - /' >&2
+    fi
+    die "Alternatively build from source: cargo install --git https://github.com/$REPO"
+fi
+fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "SHA256SUMS download failed"
 
 say "Verifying checksum ..."
 expected="$(grep " $name.tar.gz\$" "$tmp/SHA256SUMS" | awk '{print $1}')"

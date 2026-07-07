@@ -40,14 +40,24 @@ jobs:
       - run: cargo test --all
 
   build:
-    name: release build
-    runs-on: ubuntu-latest
+    name: release build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
-      - run: ./target/release/teleswap --version
+      - run: cargo build --release --no-default-features
+      - name: Smoke (unix)
+        if: runner.os != 'Windows'
+        run: ./target/release/teleswap --version
+      - name: Smoke (windows)
+        if: runner.os == 'Windows'
+        run: ./target/release/teleswap.exe --version
 
   audit:
     name: cargo audit + deny

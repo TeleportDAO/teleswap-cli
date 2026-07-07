@@ -39,6 +39,14 @@ mismatch; commit the resulting diff separately.
 
 ## Release
 
-Tag `vX.Y.Z` on main. The release workflow builds
-linux/macos × x86_64/aarch64 tarballs, publishes SHA256SUMS, and `install.sh`
-verifies checksums on install.
+Push a `vX.Y.Z` tag on main and let the workflow do the rest — **do not
+pre-create or publish the release in the GitHub UI.** The workflow builds
+Linux (x86_64/aarch64 glibc + x86_64 static musl), macOS (x86_64/aarch64), and
+Windows (x86_64) artifacts — `.tar.gz` on unix, `.zip` on Windows — publishes
+`SHA256SUMS`, and `install.sh` / `install.ps1` verify checksums on install.
+
+The workflow attaches every binary to a **draft** release and only flips it to
+published+latest once all assets are uploaded. This is deliberate: a release
+that is visible before its assets exist makes `install.sh`'s "latest" lookup
+resolve to it and then 404 on download. Pre-publishing the release by hand
+reopens that window, so don't.
